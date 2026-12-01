@@ -32,7 +32,8 @@ export const CSS = `
 .ch-btn--quiet:hover:not(:disabled) { background: var(--surface-2); }
 .ch-btn--danger { background: transparent; color: var(--danger-text, var(--danger)); border-color: var(--border); }
 .ch-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 10%, transparent); }
-.ch-btn--danger-fill { background: var(--danger-fill, var(--danger)); color: var(--accent-fg); }
+.ch-btn--danger-fill, .ch-btn--danger-fill:hover:not(:disabled) {
+  background: var(--danger-fill, var(--danger)); color: var(--accent-fg); }
 .ch-btn:focus-visible, .ch-row:focus-visible, .ch-tile:focus-visible, .ch-seg button:focus-visible,
 .ch-chip:focus-visible, .ch-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ch-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -73,9 +74,9 @@ export const CSS = `
   background: color-mix(in srgb, var(--text) 22%, transparent); cursor: pointer; padding: 0;
   transition: background .15s ease; }
 .ch-switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px;
-  border-radius: 50%; background: var(--accent-fg); box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s ease; }
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s ease; }
 .ch-switch[aria-checked="true"] { background: var(--accent-fill, var(--accent)); }
-.ch-switch[aria-checked="true"]::after { transform: translateX(18px); }
+.ch-switch[aria-checked="true"]::after { background: var(--accent-fg); transform: translateX(18px); }
 .ch-switch:disabled { opacity: .5; cursor: default; }
 
 .ch-seg { display: inline-flex; align-self: flex-start; flex-wrap: wrap; gap: 2px; padding: 3px;
