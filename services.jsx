@@ -32,7 +32,8 @@ export const SERVICES = [
     kind: 'ntfy',
     name: 'ntfy',
     placeholder: 'https://ntfy.sh/your-topic',
-    complete: /^https:\/\/[^/\s]+(\/[^/\s]+)*\/[A-Za-z0-9_-]+\/?$/,
+    // ntfy clients can carry authentication in the query, separate from the topic path.
+    complete: /^https:\/\/[^/?#\s]+(?:\/[^/?#\s]+)*\/[A-Za-z0-9_-]+\/?(?:\?[^#\s]*)?$/,
     incomplete: 'Add your topic to the link, like https://ntfy.sh/your-topic.',
     steps: [
       <>Install the <b>ntfy</b> app on your phone and subscribe to a hard-to-guess topic.</>,

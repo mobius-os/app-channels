@@ -3,9 +3,9 @@
 // The real app in headless Chromium against a fake server inside the page:
 // nothing leaves the browser (every request is answered by a stub, and CSP and
 // network blocking stand behind it). Covers what only a mounted channel shows:
-// changes whose replies come back in reverse order, and Recent recovering from
-// a failed load without the channel being reopened. Rolldown and React come
-// from the Möbius shell's installed frontend, as when Möbius builds the app.
+// changes whose replies come back in reverse order, Recent recovering from
+// a failed load, and validation and submission of ntfy replacement links.
+// Rolldown and React come from the Möbius shell's installed frontend.
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
@@ -29,7 +29,7 @@ import App from './index.jsx'
 // The fake server. A change is applied when the test releases its reply, the
 // way the platform applies each change when it reaches it.
 const server = {
-  channel: { id: 'c1', kind: 'slack', label: '#team-alerts', urlHint: '…/T0/B0/xx', lastSentAt: null, lastError: null,
+  channel: { id: 'c1', kind: 'ntfy', label: 'Sample alerts', urlHint: 'ntfy.example.test/…erts', lastSentAt: null, lastError: null,
     copyNotifications: true, appIds: [1], includeBody: false, acceptPosts: false },
   activityFails: true, activity: [], held: [], applied: [],
 }
@@ -107,6 +107,30 @@ window.runChecks = async () => {
     check('changes reach the server in the order they were made', order.join() === 'true,false', 'applied ' + order.join(', '))
     check('the saved setting is the last choice (off)', server.channel.includeBody === false)
     check('the switch shows the last choice (off)', toggle('Include message text').getAttribute('aria-checked') === 'false')
+
+    button('Replace link').click()
+    if (!await until(() => document.getElementById('ch-replace-c1'))) throw new Error('the replace form never opened')
+    const field = document.getElementById('ch-replace-c1')
+    const save = button('Save and send test')
+    const enter = (value) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    enter('https://ntfy.example.test/?auth=dummy/alerts')
+    check('a query cannot stand in for the ntfy topic', await until(() =>
+      save.disabled && text().includes('Add your topic to the link')))
+    enter('https://ntfy.sh/alerts?auth=dummy')
+    check('a hosted ntfy topic accepts an auth query', await until(() => !save.disabled))
+    const url = 'https://ntfy.example.test/prefix/alerts?auth=dummy%2Fvalue'
+    enter(url)
+    check('a self-hosted ntfy topic accepts an auth query', await until(() =>
+      !save.disabled && text().includes('Looks like a complete link.')))
+    save.click()
+    if (!await until(() => server.held.length === 1)) throw new Error('the replace request never arrived')
+    const replacement = server.held.shift()
+    check('the replacement sends the full URL with the ntfy kind',
+      replacement.body.kind === 'ntfy' && replacement.body.url === url)
+    replacement.release()
   } catch (error) {
     check('fixture ran', false, error.stack)
   }
