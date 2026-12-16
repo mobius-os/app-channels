@@ -3,7 +3,9 @@
 // however the network orders the replies.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { changesPending, channelActivity, listChannels, removeChannel, updateChannel } from '../api.js'
+import {
+  addChannel, changesPending, channelActivity, listChannels, refused, removeChannel, updateChannel,
+} from '../api.js'
 
 // A fetch whose replies the test releases by hand, in any order.
 function heldFetch() {
@@ -86,7 +88,7 @@ test('a broken success body rejects the change without blocking the next write',
   t.mock.method(globalThis, 'fetch', async () => new Response(++calls === 1 ? '{' : '{"id":"c"}'))
   const first = updateChannel('t', 'c', { label: 'first' })
   const second = updateChannel('t', 'c', { label: 'second' })
-  await assert.rejects(first)
+  await assert.rejects(first, (error) => error.accepted === true)
   assert.deepEqual(await second, { id: 'c' })
   assert.equal(changesPending('c'), false)
 })
@@ -109,4 +111,30 @@ test('a change cannot succeed on a list response', async t => {
   t.mock.method(globalThis, 'fetch', async () => new Response('[]'))
   await assert.rejects(updateChannel('t', 'c', { label: 'new' }))
   assert.equal(changesPending('c'), false)
+})
+
+test('a create whose answer is cut off after it succeeded is reported as saved, not refused', async t => {
+  t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true, status: 201,
+    async json() { throw new DOMException('interrupted', 'AbortError') },
+  }))
+  await assert.rejects(addChannel('t', { url: 'https://example.test/hook' }), (error) =>
+    error.accepted === true && /too long/.test(error.message) && !refused(error))
+})
+
+test('only a refusal proves that a write changed nothing', async t => {
+  let reply
+  t.mock.method(globalThis, 'fetch', async () => reply())
+  const failure = async (next) => {
+    reply = next
+    return addChannel('t', {}).then(() => assert.fail('the create should fail'), (error) => error)
+  }
+  const rejected = await failure(() => new Response('{"detail":"bad link"}', { status: 400 }))
+  assert.equal(refused(rejected), true)
+  assert.equal(rejected.accepted, undefined)
+  // A server failure, a lost connection or a timeout may come after the save.
+  assert.equal(refused(await failure(() => new Response('oops', { status: 500 }))), false)
+  const offline = await failure(() => { throw new TypeError('network down') })
+  assert.equal(refused(offline), false)
+  assert.equal(offline.accepted, undefined)
 })

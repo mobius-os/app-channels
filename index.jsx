@@ -9,7 +9,7 @@ import { Plus } from '@openai/apps-sdk-ui/components/Icon'
 import { CSS } from './theme.js'
 import { SERVICES, SERVICE, ServiceIcon, detectKind } from './services.jsx'
 import {
-  addChannel, changesPending, channelActivity, listApps, listChannels, removeChannel, testChannel, updateChannel,
+  addChannel, changesPending, channelActivity, listApps, listChannels, refused, removeChannel, testChannel, updateChannel,
 } from './api.js'
 
 /* ── small helpers ─────────────────────────────────────────────────────── */
@@ -181,7 +181,7 @@ function LinkField({ id, link, emptyText }) {
 
 /* ── guided add ────────────────────────────────────────────────────────── */
 
-function GuidedAdd({ apps, social, token, onDone, onCancel }) {
+function GuidedAdd({ apps, social, token, onDone, onUnconfirmed, onCancel }) {
   const [kind, setKind] = useState('slack')
   const link = useLink(kind)
   const [label, setLabel] = useState('')
@@ -208,8 +208,12 @@ function GuidedAdd({ apps, social, token, onDone, onCancel }) {
       })
       onDone(channel)
     } catch (err) {
-      setError(err.message || 'That link could not be added.')
-      setBusy(false)
+      if (refused(err)) {
+        setError(err.message || 'That link could not be added.')
+        setBusy(false)
+      } else {
+        onUnconfirmed(label.trim() || service.name, Boolean(err.accepted))
+      }
     }
   }
 
@@ -256,7 +260,7 @@ function GuidedAdd({ apps, social, token, onDone, onCancel }) {
 
 /* ── one channel, expanded ─────────────────────────────────────────────── */
 
-function ReplaceLink({ channel, token, onDone, onCancel }) {
+function ReplaceLink({ channel, token, onDone, onRefresh, onCancel }) {
   // A self-hosted ntfy server looks like any webhook, so a link no service
   // claims keeps an ntfy or webhook channel's kind; a Slack or Discord channel
   // given such a link becomes a webhook.
@@ -272,11 +276,23 @@ function ReplaceLink({ channel, token, onDone, onCancel }) {
     setError('')
     try {
       await updateChannel(token, channel.id, { url: link.url, kind: link.kind })
-      onDone()
     } catch (err) {
-      setError(err.message || 'That link could not be saved.')
-      setBusy(false)
+      if (refused(err)) {
+        setError(err.message || 'That link could not be saved.')
+        setBusy(false)
+        return
+      }
+      if (!err.accepted) {
+        // The hint can't prove which link is saved, so say so; saving the same
+        // link again changes nothing more.
+        await onRefresh()
+        setError('Möbius didn’t confirm that the new link was saved, so no test was sent. Save it again to be sure.')
+        setBusy(false)
+        return
+      }
     }
+    // Reached by an accepted change too: it is saved, only its answer was lost.
+    onDone()
   }
   return (
     <form className="ch-feed" onSubmit={submit}>
@@ -359,8 +375,8 @@ function ChannelPanel({ channel, apps, social, token, appId, onChanged, setNotic
     onChanged({ ...channel, ...next })
     try {
       await updateChannel(token, channel.id, payload)
-    } catch {
-      setNotice({ tone: 'bad', text: `Couldn’t change ${channel.label}. Try again.` })
+    } catch (err) {
+      if (!err.accepted) setNotice({ tone: 'bad', text: `Couldn’t change ${channel.label}. Try again.` })
     }
     // Changes go out one at a time; reloading between them would briefly show
     // an older setting, so read the saved state once the last one is done.
@@ -390,7 +406,7 @@ function ChannelPanel({ channel, apps, social, token, appId, onChanged, setNotic
       <Activity token={token} channel={channel} />
       <span className="ch-hint">Link {channel.urlHint}</span>
       {mode === 'replace' ? (
-        <ReplaceLink channel={channel} token={token} onCancel={() => setMode(null)}
+        <ReplaceLink channel={channel} token={token} onCancel={() => setMode(null)} onRefresh={() => onChanged()}
           onDone={async () => { setMode(null); await test() }} />
       ) : mode === 'remove' ? (
         <div className="ch-confirm" role="group" aria-label={`Remove ${channel.label}`}>
@@ -446,6 +462,7 @@ export default function App({ appId, token }) {
   const [loadError, setLoadError] = useState('')
   const [apps, setApps] = useState([])
   const [adding, setAdding] = useState(false)
+  const [addForm, setAddForm] = useState(0) // a new key empties the add form
   const [open, setOpen] = useState(null)
   const [notice, setNotice] = useState(null)
 
@@ -493,6 +510,20 @@ export default function App({ appId, token }) {
     await load()
   }
 
+  // A create whose answer never arrived may already be saved, so show the saved
+  // list and a fresh form instead of the same link ready to send a second time.
+  const addUnconfirmed = async (name, saved) => {
+    await load()
+    setAdding(false)
+    setAddForm((n) => n + 1)
+    setNotice({
+      tone: 'bad',
+      text: saved
+        ? `${name} was added, but Möbius’s answer didn’t arrive, so no test was sent. Open it in the list to send one.`
+        : `Möbius didn’t answer, so ${name} may or may not have been added. Check the list before adding it again.`,
+    })
+  }
+
   return (
     <div className="ch-root">
       <style>{CSS}</style>
@@ -537,7 +568,7 @@ export default function App({ appId, token }) {
           )}
           <Notice notice={notice} />
           {showAdd && (
-            <GuidedAdd apps={apps} social={social} token={token} onDone={added}
+            <GuidedAdd key={addForm} apps={apps} social={social} token={token} onDone={added} onUnconfirmed={addUnconfirmed}
               onCancel={list.length ? () => setAdding(false) : null} />
           )}
         </div>

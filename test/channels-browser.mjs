@@ -4,7 +4,8 @@
 // nothing leaves the browser (every request is answered by a stub, and CSP and
 // network blocking stand behind it). Covers what only a mounted channel shows:
 // changes whose replies come back in reverse order, Recent recovering from
-// a failed load, and validation and submission of ntfy replacement links.
+// a failed load, validation and submission of ntfy replacement links, and
+// adds and replacements whose answer is refused, lost or never arrives.
 // Rolldown and React come from the Möbius shell's installed frontend.
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -27,15 +28,22 @@ import { createRoot } from 'react-dom/client'
 import App from './index.jsx'
 
 // The fake server. A change is applied when the test releases its reply, the
-// way the platform applies each change when it reaches it.
+// way the platform applies each change when it reaches it. A create is
+// answered as server.answer says: 'ok', 'lost' (saved, but the answer breaks
+// off), 'offline' (no answer at all) or 'refused'.
 const server = {
   channel: { id: 'c1', kind: 'ntfy', label: 'Sample alerts', urlHint: 'ntfy.example.test/…erts', lastSentAt: null, lastError: null,
     copyNotifications: true, appIds: [1], includeBody: false, acceptPosts: false },
+  channelListed: false, added: [], creates: [], tests: [], answer: 'ok',
   activityFails: true, activity: [], held: [], applied: [],
 }
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
+const lostAnswer = (status) => new Response(new ReadableStream({
+  start(controller) { controller.error(new TypeError('network error')) },
+}), { status, headers: { 'Content-Type': 'application/json' } })
 function apply(body) {
   const c = server.channel
+  if ('url' in body) c.urlHint = '…' + body.url.slice(-4)
   if ('copy_notifications' in body) c.copyNotifications = body.copy_notifications
   if (body.all_notifications) c.appIds = null
   if ('app_ids' in body) c.appIds = body.app_ids
@@ -46,15 +54,32 @@ function apply(body) {
 window.fetch = async (path, init = {}) => {
   const method = init.method || 'GET'
   const body = init.body ? JSON.parse(init.body) : null
-  if (method === 'GET' && path === '/api/channels') return json([{ ...server.channel }])
+  if (method === 'GET' && path === '/api/channels') {
+    return json([...(server.channelListed ? [{ ...server.channel }] : []), ...server.added])
+  }
   if (method === 'GET' && path === '/api/apps/') return json([{ id: 1, name: 'Social', slug: 'social' }, { id: 2, name: 'Tasks', slug: 'tasks' }])
   if (method === 'GET' && path === '/api/channels/c1/activity') {
     if (server.activityFails) throw new TypeError('Failed to fetch')
     return json(server.activity)
   }
-  if (method === 'PATCH' && path === '/api/channels/c1') {
-    return new Promise((resolve) => server.held.push({ body, release: () => { apply(body); resolve(json({ ...server.channel })) } }))
+  if (method === 'POST' && path === '/api/channels') {
+    server.creates.push(body)
+    if (server.answer === 'refused') return json({ detail: 'That link was refused.' }, 400)
+    if (server.answer === 'offline') throw new TypeError('Failed to fetch')
+    const row = { ...server.channel, id: 'n' + server.creates.length, kind: body.kind, label: body.label || 'Slack',
+      urlHint: '…' + body.url.slice(-4) }
+    server.added.push(row)
+    return server.answer === 'lost' ? lostAnswer(201) : json(row, 201)
   }
+  if (method === 'PATCH' && path === '/api/channels/c1') {
+    return new Promise((resolve, reject) => server.held.push({ body, release: (answer = 'ok') => {
+      apply(body)
+      if (answer === 'offline') reject(new TypeError('Failed to fetch'))
+      else resolve(answer === 'lost' ? lostAnswer(200) : json({ ...server.channel }))
+    } }))
+  }
+  const tested = method === 'POST' && path.match(/^\/api\/channels\/([^/]+)\/test$/)
+  if (tested) server.tests.push(tested[1])
   if (method === 'POST' && path === '/api/channels/c1/test') {
     server.channel.lastSentAt = new Date().toISOString()
     server.activity.unshift({ sentAt: server.channel.lastSentAt, source: 'test', title: 'Test message from Möbius' })
@@ -74,11 +99,41 @@ async function until(test, ms = 3000) {
 }
 const button = (name) => [...document.querySelectorAll('button')].find((each) => each.textContent.trim() === name)
 const toggle = (label) => document.querySelector('[role="switch"][aria-label="' + label + '"]')
+const fill = (field, value) => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value)
+  field.dispatchEvent(new Event('input', { bubbles: true }))
+}
 
 window.runChecks = async () => {
   const checks = []
   const check = (name, ok, detail = '') => checks.push({ name, ok: Boolean(ok), detail })
   try {
+    // With no channels yet the add form is the whole page. A create that may
+    // already be saved must not leave the same link ready to send again.
+    if (!await until(() => document.getElementById('ch-url'))) throw new Error('the add form never showed')
+    const connect = () => button('Connect and send test')
+    const slack = 'https://hooks.slack.com/services/T000/B000/dummydummy'
+    const create = async (answer) => {
+      server.answer = answer
+      if (document.getElementById('ch-url').value !== slack) fill(document.getElementById('ch-url'), slack)
+      if (!await until(() => connect() && !connect().disabled)) throw new Error('the add form never accepted the link')
+      connect().click()
+    }
+    await create('offline')
+    check('an unanswered create is not offered again with the same link', await until(() =>
+      text().includes('Slack may or may not have been added') && document.getElementById('ch-url')?.value === ''
+        && connect()?.disabled))
+    await create('refused')
+    check('a refused create keeps the link for another try', await until(() =>
+      text().includes('That link was refused.') && document.getElementById('ch-url').value === slack && !connect().disabled))
+    server.channelListed = true // another channel appears in the same refresh
+    await create('lost')
+    check('a create whose answer was lost shows the saved channel instead of the form', await until(() =>
+      text().includes('Slack was added, but Möbius’s answer didn’t arrive') && !document.getElementById('ch-url')
+        && document.querySelectorAll('.ch-row').length === 2))
+    check('a lost create answer is neither sent again nor tested', server.creates.length === 3 && !server.tests.length,
+      server.creates.length + ' creates, ' + server.tests.length + ' tests')
+
     if (!await until(() => document.querySelector('.ch-row'))) throw new Error('the channel list never loaded')
     document.querySelector('.ch-row').click()
 
@@ -112,10 +167,7 @@ window.runChecks = async () => {
     if (!await until(() => document.getElementById('ch-replace-c1'))) throw new Error('the replace form never opened')
     const field = document.getElementById('ch-replace-c1')
     const save = button('Save and send test')
-    const enter = (value) => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value)
-      field.dispatchEvent(new Event('input', { bubbles: true }))
-    }
+    const enter = (value) => fill(field, value)
     enter('https://ntfy.example.test/?auth=dummy/alerts')
     check('a query cannot stand in for the ntfy topic', await until(() =>
       save.disabled && text().includes('Add your topic to the link')))
@@ -130,7 +182,30 @@ window.runChecks = async () => {
     const replacement = server.held.shift()
     check('the replacement sends the full URL with the ntfy kind',
       replacement.body.kind === 'ntfy' && replacement.body.url === url)
+    let tests = server.tests.length
     replacement.release()
+    check('a saved replacement closes the form and sends one test', await until(() =>
+      !document.getElementById('ch-replace-c1') && server.tests.length === tests + 1))
+
+    const replace = async (link, answer) => {
+      if (!await until(() => button('Replace link') && !button('Replace link').disabled)) throw new Error('Replace link stayed busy')
+      button('Replace link').click()
+      if (!await until(() => document.getElementById('ch-replace-c1'))) throw new Error('the replace form never opened')
+      fill(document.getElementById('ch-replace-c1'), link)
+      if (!await until(() => !button('Save and send test').disabled)) throw new Error('the new link was not accepted')
+      button('Save and send test').click()
+      if (!await until(() => server.held.length === 1)) throw new Error('the replace request never arrived')
+      server.held.shift().release(answer)
+    }
+    tests = server.tests.length
+    await replace('https://ntfy.example.test/lost', 'lost')
+    check('a replacement whose answer was lost counts as saved and is tested', await until(() =>
+      !document.getElementById('ch-replace-c1') && server.tests.length === tests + 1 && text().includes('Link …lost')))
+    tests = server.tests.length
+    await replace('https://ntfy.example.test/gone', 'offline')
+    check('an unconfirmed replacement shows what is saved and sends no test', await until(() =>
+      text().includes('didn’t confirm that the new link was saved') && text().includes('Link …gone')
+        && !button('Save and send test').disabled) && server.tests.length === tests)
   } catch (error) {
     check('fixture ran', false, error.stack)
   }
