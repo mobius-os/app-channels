@@ -16,17 +16,22 @@ async function request(token, path, { method = 'GET', body, timeoutMs = 20000 } 
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     })
-    let data = null
-    try {
-      data = res.status === 204 ? null : await res.json()
-    } catch {
-      /* empty or non-JSON body */
-    }
     if (!res.ok) {
-      const detail = typeof data?.detail === 'string' ? data.detail : ''
+      let detail = ''
+      try {
+        const data = await res.json()
+        if (typeof data?.detail === 'string') detail = data.detail
+      } catch { /* The HTTP status still identifies a non-JSON failure. */ }
       const error = new Error(detail || 'Möbius could not do that. Try again.')
       error.status = res.status
       throw error
+    }
+    if (res.status === 204 && method === 'DELETE') return null
+    // The deadline also covers reading the body after the headers arrive.
+    const data = await res.json()
+    const expectsList = method === 'GET'
+    if (!data || typeof data !== 'object' || Array.isArray(data) !== expectsList) {
+      throw new Error('Möbius returned an unexpected response.')
     }
     return data
   } catch (error) {
@@ -71,7 +76,7 @@ export const testChannel = (token, id, link) => request(token, `${one(id)}/test`
 
 export async function listApps(token) {
   const apps = await request(token, '/api/apps/')
-  return (Array.isArray(apps) ? apps : [])
+  return apps
     .filter((app) => app && app.id != null && app.name)
     .sort((a, b) => a.name.localeCompare(b.name))
 }

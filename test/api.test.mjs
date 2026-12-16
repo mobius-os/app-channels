@@ -3,7 +3,7 @@
 // however the network orders the replies.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { changesPending, updateChannel } from '../api.js'
+import { changesPending, channelActivity, listChannels, removeChannel, updateChannel } from '../api.js'
 
 // A fetch whose replies the test releases by hand, in any order.
 function heldFetch() {
@@ -71,4 +71,42 @@ test('different channels do not wait for each other', async () => {
   sent[1].reply()
   sent[0].reply()
   await Promise.all([a, b])
+})
+
+test('an interrupted body read still reports a timeout after the response headers arrive', async t => {
+  t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true, status: 200,
+    async json() { throw new DOMException('interrupted', 'AbortError') },
+  }))
+  await assert.rejects(listChannels('t'), /too long/)
+})
+
+test('a broken success body rejects the change without blocking the next write', async t => {
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => new Response(++calls === 1 ? '{' : '{"id":"c"}'))
+  const first = updateChannel('t', 'c', { label: 'first' })
+  const second = updateChannel('t', 'c', { label: 'second' })
+  await assert.rejects(first)
+  assert.deepEqual(await second, { id: 'c' })
+  assert.equal(changesPending('c'), false)
+})
+
+test('an invalid list is not a successful empty refresh', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}'))
+  await assert.rejects(listChannels('t'))
+  await assert.rejects(channelActivity('t', 'c'))
+})
+
+test('an empty deletion succeeds and a non-JSON failure keeps its status', async t => {
+  t.mock.method(globalThis, 'fetch', async (_url, init) => init.method === 'DELETE'
+    ? new Response(null, { status: 204 })
+    : new Response('unavailable', { status: 503 }))
+  assert.equal(await removeChannel('t', 'c'), null)
+  await assert.rejects(listChannels('t'), { status: 503 })
+})
+
+test('a change cannot succeed on a list response', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('[]'))
+  await assert.rejects(updateChannel('t', 'c', { label: 'new' }))
+  assert.equal(changesPending('c'), false)
 })
