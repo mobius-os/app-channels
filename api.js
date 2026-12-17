@@ -6,6 +6,7 @@
 async function request(token, path, { method = 'GET', body, timeoutMs = 20000 } = {}) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let accepted = false
   try {
     const res = await fetch(path, {
       method,
@@ -16,26 +17,43 @@ async function request(token, path, { method = 'GET', body, timeoutMs = 20000 } 
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     })
-    let data = null
-    try {
-      data = res.status === 204 ? null : await res.json()
-    } catch {
-      /* empty or non-JSON body */
-    }
     if (!res.ok) {
-      const detail = typeof data?.detail === 'string' ? data.detail : ''
+      let detail = ''
+      try {
+        const data = await res.json()
+        if (typeof data?.detail === 'string') detail = data.detail
+      } catch { /* The HTTP status still identifies a non-JSON failure. */ }
       const error = new Error(detail || 'Möbius could not do that. Try again.')
       error.status = res.status
       throw error
     }
+    accepted = true
+    if (res.status === 204 && method === 'DELETE') return null
+    // The deadline also covers reading the body after the headers arrive.
+    const data = await res.json()
+    const expectsList = method === 'GET'
+    if (!data || typeof data !== 'object' || Array.isArray(data) !== expectsList) {
+      throw new Error('Möbius returned an unexpected response.')
+    }
     return data
   } catch (error) {
-    if (error?.name === 'AbortError') throw new Error('Möbius took too long to answer. Try again.')
-    throw error
+    const failure = error?.name === 'AbortError' ? new Error('Möbius took too long to answer. Try again.') : error
+    // A success status means the server has already done it: the platform
+    // saves a write before it answers, so only the answer was lost.
+    if (accepted) failure.accepted = true
+    throw failure
   } finally {
     clearTimeout(timer)
   }
 }
+
+/**
+ * Whether a failed write certainly changed nothing because the server refused
+ * it. A write that timed out, lost its connection, failed inside the server or
+ * whose answer could not be read may already be saved (`error.accepted` says it
+ * is), so offering the same write again could repeat it.
+ */
+export const refused = (error) => error?.status >= 400 && error.status < 500
 
 const one = (id) => `/api/channels/${encodeURIComponent(id)}`
 
@@ -71,7 +89,7 @@ export const testChannel = (token, id, link) => request(token, `${one(id)}/test`
 
 export async function listApps(token) {
   const apps = await request(token, '/api/apps/')
-  return (Array.isArray(apps) ? apps : [])
+  return apps
     .filter((app) => app && app.id != null && app.name)
     .sort((a, b) => a.name.localeCompare(b.name))
 }
