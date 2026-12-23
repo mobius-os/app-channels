@@ -4,12 +4,12 @@
 // The platform keeps the links encrypted and does the sending; this app is the
 // owner's window onto them. Components are module-level so a background refresh
 // of the list never remounts a half-filled form.
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus } from '@openai/apps-sdk-ui/components/Icon'
 import { CSS } from './theme.js'
 import { SERVICES, SERVICE, ServiceIcon, detectKind } from './services.jsx'
 import {
-  addChannel, changesPending, channelActivity, listApps, listChannels, removeChannel, testChannel, updateChannel,
+  addChannel, changesPending, channelActivity, listApps, listChannels, refused, removeChannel, testChannel, updateChannel,
 } from './api.js'
 
 /* ── small helpers ─────────────────────────────────────────────────────── */
@@ -48,9 +48,30 @@ function Switch({ label, checked, onChange, disabled }) {
   )
 }
 
-function Notice({ notice }) {
+function Notice({ notice, onRefresh }) {
   if (!notice) return null
-  return <div className={`ch-notice ch-notice--${notice.tone}`} role="status">{notice.text}</div>
+  return (
+    <>
+      <div className={`ch-notice ch-notice--${notice.tone}`} role="status">{notice.text}</div>
+      {onRefresh && (
+        <div className="ch-actions">
+          <button className="ch-btn ch-btn--quiet" type="button" onClick={onRefresh}>Refresh channels</button>
+        </div>
+      )}
+    </>
+  )
+}
+
+/** Send a test message; returns what went wrong, or '' once it was delivered. */
+async function sendTest(token, channel, appId) {
+  try {
+    const result = await testChannel(token, channel.id, `/shell/?app=${appId}`)
+    return result.ok ? '' : `the test didn’t arrive: ${result.error || 'unknown error'}`
+  } catch (err) {
+    // Without a refusal the message may have gone out, and a repeat sends it twice.
+    return refused(err) ? `the test failed: ${err.message}`
+      : 'Möbius didn’t confirm the test. Check Recent before sending another.'
+  }
 }
 
 /* ── what a channel receives ───────────────────────────────────────────── */
@@ -181,7 +202,7 @@ function LinkField({ id, link, emptyText }) {
 
 /* ── guided add ────────────────────────────────────────────────────────── */
 
-function GuidedAdd({ apps, social, token, onDone, onCancel }) {
+function GuidedAdd({ apps, social, token, onDone, onUnconfirmed, onCancel }) {
   const [kind, setKind] = useState('slack')
   const link = useLink(kind)
   const [label, setLabel] = useState('')
@@ -192,6 +213,13 @@ function GuidedAdd({ apps, social, token, onDone, onCancel }) {
   }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // Cancel works while a create is on its way, so by the time it is answered
+  // the owner may be typing in a newer form that this one must not close.
+  const showing = useRef(false)
+  useEffect(() => {
+    showing.current = true
+    return () => { showing.current = false }
+  }, [])
   const service = SERVICE[link.url ? link.kind : kind]
   const step = !link.url || !link.complete ? 2 : 3
 
@@ -206,10 +234,14 @@ function GuidedAdd({ apps, social, token, onDone, onCancel }) {
         copy_notifications: value.copyNotifications, app_ids: value.appIds,
         include_body: value.includeBody, accept_posts: value.acceptPosts,
       })
-      onDone(channel)
+      onDone(channel, showing.current)
     } catch (err) {
-      setError(err.message || 'That link could not be added.')
-      setBusy(false)
+      if (refused(err)) {
+        setError(err.message || 'That link could not be added.')
+        setBusy(false)
+      } else {
+        onUnconfirmed({ name: label.trim() || service.name, saved: Boolean(err.accepted), showing: showing.current })
+      }
     }
   }
 
@@ -256,7 +288,7 @@ function GuidedAdd({ apps, social, token, onDone, onCancel }) {
 
 /* ── one channel, expanded ─────────────────────────────────────────────── */
 
-function ReplaceLink({ channel, token, onDone, onCancel }) {
+function ReplaceLink({ channel, token, onDone, onRefresh, onCancel }) {
   // A self-hosted ntfy server looks like any webhook, so a link no service
   // claims keeps an ntfy or webhook channel's kind; a Slack or Discord channel
   // given such a link becomes a webhook.
@@ -272,11 +304,19 @@ function ReplaceLink({ channel, token, onDone, onCancel }) {
     setError('')
     try {
       await updateChannel(token, channel.id, { url: link.url, kind: link.kind })
-      onDone()
     } catch (err) {
-      setError(err.message || 'That link could not be saved.')
-      setBusy(false)
+      if (!err.accepted) {
+        // The refreshed hint can't prove which link is saved, so say so; saving
+        // the same link again changes nothing more.
+        setError(refused(err) ? err.message || 'That link could not be saved.'
+          : 'Möbius didn’t confirm that the new link was saved, so no test was sent. Save it again to be sure.')
+        setBusy(false)
+        onRefresh()
+        return
+      }
     }
+    // Reached by an accepted change too: it is saved, only its answer was lost.
+    onDone()
   }
   return (
     <form className="ch-feed" onSubmit={submit}>
@@ -332,17 +372,13 @@ function ChannelPanel({ channel, apps, social, token, appId, onChanged, setNotic
   const [mode, setMode] = useState(null) // null | 'replace' | 'remove'
   const [busy, setBusy] = useState(null)
 
-  const test = async () => {
+  const test = async ({ replaced = false } = {}) => {
     setBusy('test')
     setNotice(null)
-    try {
-      const result = await testChannel(token, channel.id, `/shell/?app=${appId}`)
-      setNotice(result?.ok
-        ? { tone: 'ok', text: `Sent a test message to ${channel.label}.` }
-        : { tone: 'bad', text: `${channel.label}: ${result?.error || 'the test message was not sent.'}` })
-    } catch (err) {
-      setNotice({ tone: 'bad', text: `${channel.label}: ${err.message}` })
-    }
+    const problem = await sendTest(token, channel, appId)
+    setNotice(problem
+      ? { tone: 'bad', text: `${channel.label}${replaced ? '’s new link was saved, but' : ':'} ${problem}` }
+      : { tone: 'ok', text: `Sent a test message to ${channel.label}.` })
     await onChanged()
     setBusy(null)
   }
@@ -359,12 +395,10 @@ function ChannelPanel({ channel, apps, social, token, appId, onChanged, setNotic
     onChanged({ ...channel, ...next })
     try {
       await updateChannel(token, channel.id, payload)
-    } catch {
-      setNotice({ tone: 'bad', text: `Couldn’t change ${channel.label}. Try again.` })
+    } catch (err) {
+      if (!err.accepted) setNotice({ tone: 'bad', text: `Couldn’t change ${channel.label}. Try again.` })
     }
-    // Changes go out one at a time; reloading between them would briefly show
-    // an older setting, so read the saved state once the last one is done.
-    if (!changesPending(channel.id)) await onChanged()
+    await onChanged()
   }
 
   const remove = async () => {
@@ -390,8 +424,8 @@ function ChannelPanel({ channel, apps, social, token, appId, onChanged, setNotic
       <Activity token={token} channel={channel} />
       <span className="ch-hint">Link {channel.urlHint}</span>
       {mode === 'replace' ? (
-        <ReplaceLink channel={channel} token={token} onCancel={() => setMode(null)}
-          onDone={async () => { setMode(null); await test() }} />
+        <ReplaceLink channel={channel} token={token} onCancel={() => setMode(null)} onRefresh={() => onChanged()}
+          onDone={async () => { setMode(null); await test({ replaced: true }) }} />
       ) : mode === 'remove' ? (
         <div className="ch-confirm" role="group" aria-label={`Remove ${channel.label}`}>
           <p>Remove {channel.label}? Notifications and posts stop going there. You can add the link again later.</p>
@@ -404,7 +438,7 @@ function ChannelPanel({ channel, apps, social, token, appId, onChanged, setNotic
         </div>
       ) : (
         <div className="ch-actions">
-          <button className="ch-btn ch-btn--quiet" type="button" disabled={!!busy} onClick={test}>
+          <button className="ch-btn ch-btn--quiet" type="button" disabled={!!busy} onClick={() => test()}>
             {busy === 'test' ? 'Sending…' : 'Send test'}
           </button>
           <button className="ch-btn ch-btn--quiet" type="button" disabled={!!busy}
@@ -445,17 +479,27 @@ export default function App({ appId, token }) {
   const [channels, setChannels] = useState(null)
   const [loadError, setLoadError] = useState('')
   const [apps, setApps] = useState([])
-  const [adding, setAdding] = useState(false)
+  // null: the add form shows by itself while there are no channels.
+  const [adding, setAdding] = useState(null)
+  // A channel is known to be saved, but no list read since has shown it.
+  const [unlisted, setUnlisted] = useState(false)
   const [open, setOpen] = useState(null)
   const [notice, setNotice] = useState(null)
 
+  // A list read is out of date once a newer one starts or a row changes here
+  // (both move this number on), or while a change is still on its way: every
+  // change reads the list again when it settles.
+  const latestRead = useRef(0)
   const load = useCallback(async () => {
+    const read = ++latestRead.current
     try {
       const rows = await listChannels(token)
-      setChannels(Array.isArray(rows) ? rows : [])
+      if (read !== latestRead.current || changesPending()) return
+      setChannels(rows)
       setLoadError('')
+      setUnlisted(false)
     } catch (err) {
-      setLoadError(err.message || 'Channels couldn’t be loaded.')
+      if (read === latestRead.current) setLoadError(err.message || 'Channels couldn’t be loaded.')
     }
   }, [token])
 
@@ -470,28 +514,42 @@ export default function App({ appId, token }) {
   const social = apps.find((app) => app.slug === 'social') || null
   const appNames = useMemo(() => new Map(apps.map((app) => [app.id, app.name])), [apps])
   const list = channels || []
-  const showAdd = adding || (channels != null && list.length === 0)
+  const showAdd = adding ?? (channels != null && list.length === 0)
 
   // With a row, apply an optimistic change; without, reload from the server.
   const changed = useCallback(async (row) => {
-    if (row) setChannels((rows) => (rows || []).map((each) => (each.id === row.id ? row : each)))
-    else await load()
+    if (row) {
+      latestRead.current += 1
+      setChannels((rows) => (rows || []).map((each) => (each.id === row.id ? row : each)))
+    } else await load()
   }, [load])
 
-  const added = async (channel) => {
-    setAdding(false)
-    setOpen(channel.id)
-    await load()
-    try {
-      const result = await testChannel(token, channel.id, `/shell/?app=${appId}`)
-      setNotice(result?.ok
-        ? { tone: 'ok', text: `${channel.label} is connected. Möbius sent it a test message.` }
-        : { tone: 'bad', text: `${channel.label} was added, but the test didn’t arrive: ${result?.error || 'unknown error'}` })
-    } catch (err) {
-      setNotice({ tone: 'bad', text: `${channel.label} was added, but the test failed: ${err.message}` })
+  const added = async (channel, formShowing) => {
+    if (formShowing) {
+      setAdding(null)
+      setOpen(channel.id)
     }
+    latestRead.current += 1
+    setChannels((rows) => [...(rows || []).filter((each) => each.id !== channel.id), channel])
+    const problem = await sendTest(token, channel, appId)
+    setNotice(problem
+      ? { tone: 'bad', text: `${channel.label} was added, but ${problem}` }
+      : { tone: 'ok', text: `${channel.label} is connected. Möbius sent it a test message.` })
     await load()
   }
+
+  // A create whose answer never arrived may already be saved, or be saved later,
+  // so its form closes: sending it again has to be the owner's own choice.
+  const addUnconfirmed = ({ name, saved, showing }) => {
+    if (showing) setAdding(false)
+    if (saved) setUnlisted(true)
+    setNotice(saved
+      ? { tone: 'bad', text: `${name} was added, but Möbius’s answer didn’t arrive, so no test was sent. Once it’s in the list, open it to send one.` }
+      : { tone: 'bad', mayDuplicate: true,
+        text: `Möbius didn’t confirm that ${name} was added. Even if it isn’t in the list now, it may still appear, so adding it again could create a duplicate.` })
+    load()
+  }
+  const noticeRefreshes = Boolean(notice && (unlisted || notice.mayDuplicate))
 
   return (
     <div className="ch-root">
@@ -505,8 +563,9 @@ export default function App({ appId, token }) {
               <p className="ch-subtitle">Where Möbius posts outside: Slack, Discord, ntfy and webhooks</p>
             </div>
           </div>
-          {list.length > 0 && !showAdd && (
-            <button className="ch-btn" type="button" onClick={() => { setAdding(true); setNotice(null) }}>
+          {channels != null && !showAdd && !unlisted && (
+            <button className="ch-btn" type="button"
+              onClick={() => { setAdding(true); setNotice((shown) => (shown?.mayDuplicate ? shown : null)) }}>
               <Plus width={16} height={16} aria-hidden="true" />Add
             </button>
           )}
@@ -514,7 +573,7 @@ export default function App({ appId, token }) {
       </header>
       <div className="ch-scroll">
         <div className="ch-inner">
-          {loadError && <Notice notice={{ tone: 'bad', text: loadError }} />}
+          {loadError && <Notice notice={{ tone: 'bad', text: loadError }} onRefresh={noticeRefreshes ? null : load} />}
           {channels == null && !loadError && <div className="ch-loading">Loading channels…</div>}
           {list.length > 0 && (
             <>
@@ -535,10 +594,10 @@ export default function App({ appId, token }) {
               </div>
             </>
           )}
-          <Notice notice={notice} />
+          <Notice notice={notice} onRefresh={noticeRefreshes ? load : null} />
           {showAdd && (
-            <GuidedAdd apps={apps} social={social} token={token} onDone={added}
-              onCancel={list.length ? () => setAdding(false) : null} />
+            <GuidedAdd apps={apps} social={social} token={token} onDone={added} onUnconfirmed={addUnconfirmed}
+              onCancel={list.length ? () => setAdding(null) : null} />
           )}
         </div>
       </div>
