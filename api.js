@@ -80,8 +80,8 @@ export function updateChannel(token, id, payload) {
   return write
 }
 
-/** True while a change to this channel is still waiting or on its way. */
-export const changesPending = (id) => writes.has(id)
+/** True while a change to any channel is still waiting or on its way. */
+export const changesPending = () => writes.size > 0
 export const removeChannel = (token, id) => request(token, one(id), { method: 'DELETE' })
 export const channelActivity = (token, id) => request(token, `${one(id)}/activity`)
 // The test links back to this app, so a tap in Slack lands on Channels.
