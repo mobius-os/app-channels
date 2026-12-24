@@ -25,5 +25,26 @@
     "services.jsx",
     "channels.md",
     "icon.png"
-  ]
+  ],
+  "store": {
+    "category": "developer",
+    "tagline": "Send notifications and posts to Slack and more.",
+    "description": "Send Möbius notifications and your agents' posts, like release notes, to Slack, Discord, ntfy or any webhook.",
+    "keywords": [
+      "channels",
+      "slack",
+      "discord",
+      "ntfy",
+      "webhook",
+      "notifications",
+      "release notes"
+    ],
+    "screenshots": [
+      {
+        "src": "static/store/channels-screen.webp",
+        "alt": "Channels app adding a channel, with Slack, Discord, ntfy and webhook to choose from",
+        "label": "Pick where Möbius posts and what goes there."
+      }
+    ]
+  }
 }
