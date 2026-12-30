@@ -1,7 +1,11 @@
 {
   "id": "channels",
+  "package_id": "urn:uuid:e793c096-4179-47b0-9620-7b86b710888d",
+  "moved_to": {
+    "manifest_url": "https://raw.githubusercontent.com/alenbrkic-cod/app-channels/main/mobius.json"
+  },
   "name": "Channels",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Send Möbius notifications and your agents' posts, like release notes, to Slack, Discord, ntfy or any webhook.",
   "author": "mobius-os",
   "license": "MIT",
@@ -27,6 +31,7 @@
     "icon.png"
   ],
   "store": {
+    "retired": "Channels is now a community app, published by alenbrkic-cod. Update to keep getting new versions.",
     "category": "developer",
     "tagline": "Send notifications and posts to Slack and more.",
     "description": "Send Möbius notifications and your agents' posts, like release notes, to Slack, Discord, ntfy or any webhook.",

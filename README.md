@@ -1,5 +1,9 @@
 # Channels
 
+> **This app has moved** to
+> [alenbrkic-cod/app-channels](https://github.com/alenbrkic-cod/app-channels).
+> This repository stays so existing installs can follow it there.
+
 The places outside Möbius it posts to: Slack, Discord, ntfy or any webhook.
 
 Each channel can get two kinds of messages:
